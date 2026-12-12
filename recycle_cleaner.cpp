@@ -19,7 +19,8 @@ constexpr std::uint64_t ticks_per_day = 864000000000ULL;
 constexpr std::uint64_t earliest_time = 127805472000000000ULL; // 2006-01-01 UTC
 constexpr std::size_t max_metadata = 28 + 2 * 32768;
 
-struct Options { unsigned days = 60; bool apply = false; bool help = false; };
+constexpr bool default_apply = false;
+struct Options { unsigned days = 60; bool apply = default_apply; bool help = false; };
 
 std::optional<Options> parse_args(const std::vector<std::wstring>& args) {
     Options result;
@@ -122,6 +123,9 @@ bool expired(std::uint64_t deleted, std::uint64_t now, unsigned days) {
 } // namespace recycle
 
 #ifdef RECYCLE_SELF_TEST
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <random>
 int main() {
@@ -159,7 +163,8 @@ int main() {
     b = v2; b[b.size()-2] = 'X'; assert(!parse_metadata(b));
     b = v2; b[28] = 'X'; b[30] = 'Y'; assert(!parse_metadata(b));
     b = v2; put(b, 16, 0, 8); assert(!parse_metadata(b));
-    assert(parse_args({})->days == 60 && !parse_args({})->apply);
+    assert(parse_args({})->days == 60 && parse_args({})->apply == default_apply);
+    assert(parse_args({L"90"})->days == 90 && parse_args({L"90"})->apply == default_apply);
     assert(parse_args({L"60", L"--dry-run"}) && !parse_args({L"60", L"--dry-run"})->apply);
     assert(parse_args({L"90", L"--apply"})->apply && parse_args({L"90", L"--apply"})->days == 90);
     for (auto invalid : {L"0", L"-1", L"+1", L"36501", L"999999999999999999", L"2.5", L"--unknown", L""})
@@ -527,6 +532,9 @@ class Cleaner {
     void process_volume(const std::wstring& volume) {
         const UINT type = GetDriveTypeW(volume.c_str());
         if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) return;
+        process_root(volume);
+    }
+    void process_root(const std::wstring& volume) {
         ++counts_.volumes;
         std::wcout << L"[VOLUME] " << display(volume) << L"\n";
         Handle root(CreateFileW(volume.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
@@ -556,6 +564,16 @@ class Cleaner {
     }
 public:
     explicit Cleaner(Options options) : options_(options) {}
+#ifdef RECYCLE_INTEGRATION_TEST
+    int run_test_roots(const std::vector<std::wstring>& roots) {
+        if (now_ < recycle::earliest_time) fail(L"Invalid system clock", ERROR_INVALID_DATA);
+        for (const auto& root : roots) {
+            try { process_root(root); }
+            catch (const Failure& error) { report(root, error); }
+        }
+        return counts_.errors || counts_.skipped ? 1 : 0;
+    }
+#endif
     int run() {
         if (now_ < recycle::earliest_time) fail(L"Invalid system clock", ERROR_INVALID_DATA);
         std::wcout << L"Mode: " << (options_.apply ? L"APPLY (permanent deletion)" : L"DRY-RUN (no deletion)")
@@ -585,8 +603,9 @@ public:
 void usage() {
     std::wcout << L"Usage: recycle_cleaner.exe [days] [--dry-run | --apply]\n"
         L"  days: 1 to 36500 (default: 60).\n"
-        L"  --dry-run: read-only preview (default).\n"
+        L"  --dry-run: read-only preview.\n"
         L"  --apply: permanently delete expired recycle bin entries.\n"
+        L"  Default mode: " << (recycle::default_apply ? L"apply" : L"dry-run") << L".\n"
         L"  Run from an elevated administrator console.\n";
 }
 } // namespace
