@@ -1,0 +1,76 @@
+name: Build, test and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test parser with sanitizers
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -DRECYCLE_SELF_TEST recycle_cleaner.cpp -o parser_tests
+          ./parser_tests
+  windows:
+    runs-on: windows-2022
+    outputs:
+      default_mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Determine default mode
+        id: mode
+        shell: pwsh
+        run: |
+          $src = Get-Content -Raw recycle_cleaner.cpp
+          if ($src.Contains('constexpr bool default_apply = true;')) { "mode=apply" >> $env:GITHUB_OUTPUT }
+          elseif ($src.Contains('constexpr bool default_apply = false;')) { "mode=dry-run" >> $env:GITHUB_OUTPUT }
+          else { throw 'Unknown default mode' }
+      - name: Package tested binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item build/Release/recycle_cleaner.exe, README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath WinRecycleCleaner-windows-x64.zip
+          $hash = (Get-FileHash WinRecycleCleaner-windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  WinRecycleCleaner-windows-x64.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WinRecycleCleaner-windows-x64
+          path: |
+            WinRecycleCleaner-windows-x64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+  release:
+    needs: [portable, windows]
+    if: github.event_name == 'push' && needs.windows.outputs.default_mode == 'apply' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WinRecycleCleaner-windows-x64
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=v1.0.0
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"; fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists."
+            exit 0
+          fi
+          gh release create "$tag" WinRecycleCleaner-windows-x64.zip SHA256SUMS.txt --target "$GITHUB_SHA" --title "WinRecycleCleaner $tag" --notes "Windows x64 binary built with MSVC and verified by automated parser and native filesystem tests."

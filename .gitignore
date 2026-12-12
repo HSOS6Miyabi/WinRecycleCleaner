@@ -1,0 +1,8 @@
+/build/
+/dist/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.zip
+SHA256SUMS.txt
