@@ -8,13 +8,15 @@ Run from an elevated administrator console.
 
 ```powershell
 .\recycle_cleaner.exe 60 --dry-run
+.\recycle_cleaner.exe
+.\recycle_cleaner.exe 90
 .\recycle_cleaner.exe 60 --apply
 .\recycle_cleaner.exe --help
 ```
 
-The default retention period is 60 days. Accepted values are 1–36500 days. Use `--dry-run` to preview candidates and `--apply` for permanent deletion. Run `--help` to display the default mode.
+The default retention period is 60 days. Accepted values are 1–36500 days. Running without arguments permanently deletes expired entries. Use `--dry-run` to preview candidates without modifying the filesystem. The optional `--apply` flag explicitly selects permanent deletion.
 
-The cleaner uses the original deletion timestamp in the paired `$I` metadata, not the modification time. It processes `$R` payloads before removing their metadata, does not traverse reparse points, and retains invalid or unpaired entries. It opens descendants relative to validated directory handles. Deletion is irreversible and directory deletion is not transactional.
+The cleaner uses the original deletion timestamp in the paired `$I` metadata, not the modification time. It processes `$R` payloads before removing their metadata, deletes symbolic links and directory junctions without following their targets, and retains invalid or unpaired entries. It opens descendants relative to validated directory handles. Deletion is irreversible and directory deletion is not transactional.
 
 ## Build and test
 

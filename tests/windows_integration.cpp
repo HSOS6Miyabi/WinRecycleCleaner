@@ -17,7 +17,7 @@ int wmain(int argc, wchar_t** argv) {
         return Cleaner(*options).run_test_roots(roots);
     } catch (const Failure& error) {
         std::wcerr << error.action << L" | Win32=" << error.code << L"\n";
-    } catch (const std::exception& error) {
+    } catch (const std::exception&) {
         std::wcerr << L"Unexpected test harness error\n";
     }
     return 2;

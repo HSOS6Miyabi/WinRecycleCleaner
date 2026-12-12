@@ -19,7 +19,7 @@ constexpr std::uint64_t ticks_per_day = 864000000000ULL;
 constexpr std::uint64_t earliest_time = 127805472000000000ULL; // 2006-01-01 UTC
 constexpr std::size_t max_metadata = 28 + 2 * 32768;
 
-constexpr bool default_apply = false;
+constexpr bool default_apply = true;
 struct Options { unsigned days = 60; bool apply = default_apply; bool help = false; };
 
 std::optional<Options> parse_args(const std::vector<std::wstring>& args) {
