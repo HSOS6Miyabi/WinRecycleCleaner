@@ -39,13 +39,33 @@ function New-Pair([string]$User, [string]$Token, [int]$Age, [int]$Version = 2, [
         readonly { [IO.File]::WriteAllText($r, 'readonly'); [IO.File]::SetAttributes($r, [IO.FileAttributes]::ReadOnly) }
         junction { New-Item -ItemType Junction -Path $r -Target $script:outside | Out-Null }
         symlink { New-Item -ItemType SymbolicLink -Path $r -Target $script:sentinel | Out-Null }
+        dirsymlink { New-Item -ItemType SymbolicLink -Path $r -Target $script:outside | Out-Null }
+        dangling { New-Item -ItemType SymbolicLink -Path $r -Target (Join-Path $script:outside 'nonexistent.txt') | Out-Null }
+        nestedlinks {
+            New-Dir (Join-Path $r 'nested')
+            New-Item -ItemType SymbolicLink -Path (Join-Path $r 'nested\file-link') -Target $script:sentinel | Out-Null
+            New-Item -ItemType SymbolicLink -Path (Join-Path $r 'directory-link') -Target $script:outside | Out-Null
+            New-Item -ItemType Junction -Path (Join-Path $r 'nested\junction') -Target $script:outside | Out-Null
+        }
         default { throw "Unknown fixture type: $Kind" }
     }
     return [pscustomobject]@{ I = $i; R = $r }
 }
+function Entry-Exists([string]$Path) {
+    # Enumerate names rather than resolving targets, including dangling links.
+    $parent = Split-Path -LiteralPath $Path
+    $name = [IO.Path]::GetFileName($Path)
+    return @([IO.Directory]::EnumerateFileSystemEntries($parent) |
+        Where-Object { [IO.Path]::GetFileName($_) -ceq $name }).Count -eq 1
+}
 function Assert-Pair($Pair, [bool]$Exists) {
-    Assert-True ((Test-Path -LiteralPath $Pair.I) -eq $Exists) "Unexpected index state: $($Pair.I)"
-    Assert-True ((Test-Path -LiteralPath $Pair.R) -eq $Exists) "Unexpected payload state: $($Pair.R)"
+    Assert-True ((Entry-Exists $Pair.I) -eq $Exists) "Unexpected index state: $($Pair.I)"
+    Assert-True ((Entry-Exists $Pair.R) -eq $Exists) "Unexpected payload state: $($Pair.R)"
+}
+function Assert-Targets {
+    Assert-True ([IO.File]::ReadAllText($script:sentinel) -ceq 'untouched') 'File link target was modified'
+    Assert-True ([IO.File]::ReadAllText($script:directorySentinel) -ceq 'nested untouched') 'Directory link target was modified'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $script:outside 'nonexistent.txt'))) 'Dangling target was created'
 }
 function Invoke-Harness([string]$Root1, [string]$Root2, [int]$Expected, [string[]]$Arguments = @()) {
     & $Harness $Root1 $Root2 @Arguments
@@ -57,6 +77,9 @@ try {
     New-Dir $outside
     $sentinel = Join-Path $outside 'must-survive.txt'
     [IO.File]::WriteAllText($sentinel, 'untouched')
+    New-Dir (Join-Path $outside 'nested')
+    $directorySentinel = Join-Path $outside 'nested\must-survive.txt'
+    [IO.File]::WriteAllText($directorySentinel, 'nested untouched')
     $root1 = Join-Path $base 'volume1'
     $root2 = Join-Path $base 'volume2'
     $u1 = New-User $root1 'S-1-5-21-100-200-300-1001'
@@ -67,7 +90,10 @@ try {
         (New-Pair $u2 'OLD002' 90 2 directory),
         (New-Pair $u3 'OLD003.bin' 120 2 readonly),
         (New-Pair $u3 'OLD004' 75 2 junction),
-        (New-Pair $u3 'OLD005' 75 2 symlink)
+        (New-Pair $u3 'OLD005' 75 2 symlink),
+        (New-Pair $u1 'OLD006' 75 2 dirsymlink),
+        (New-Pair $u2 'OLD007' 75 2 dangling),
+        (New-Pair $u3 'OLD008' 75 2 nestedlinks)
     )
     $recent = New-Pair $u1 'NEW001.txt' 59
     $future = New-Pair $u2 'FUT001.txt' -2
@@ -82,13 +108,13 @@ try {
 
     Invoke-Harness $root1 $root2 1 @('60','--dry-run')
     foreach ($pair in $old + @($recent,$future,$invalid,$ignored)) { Assert-Pair $pair $true }
-    Assert-True ([IO.File]::ReadAllText($sentinel) -eq 'untouched') 'Dry-run changed sentinel'
+    Assert-Targets
     Invoke-Harness $root1 $root2 1 @('60','--apply')
     foreach ($pair in $old) { Assert-Pair $pair $false }
     foreach ($pair in @($recent,$future,$invalid,$ignored)) { Assert-Pair $pair $true }
     Assert-True (Test-Path -LiteralPath $missing) 'Unpaired index deleted'
     Assert-True (Test-Path -LiteralPath $orphan) 'Orphan payload deleted'
-    Assert-True ([IO.File]::ReadAllText($sentinel) -eq 'untouched') 'Reparse target or original path was modified'
+    Assert-Targets
     Invoke-Harness $root1 $root2 1 @('60','--apply')
     foreach ($pair in @($recent,$future,$invalid,$ignored)) { Assert-Pair $pair $true }
 
@@ -130,7 +156,7 @@ try {
     Assert-True ($LASTEXITCODE -eq 2) 'Production CLI accepted invalid retention'
     & $Cleaner 60 --dry-run
     Assert-True ($LASTEXITCODE -in 0,1) 'Production volume enumeration failed'
-    Assert-True ([IO.File]::ReadAllText($sentinel) -eq 'untouched') 'Sentinel changed'
+    Assert-Targets
     Write-Host 'Native filesystem integration tests passed.'
 } finally {
     if (Test-Path -LiteralPath $base) {
